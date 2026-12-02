@@ -1,0 +1,32 @@
+{
+  "SYN10000001": {
+    "lob": "Medi-Cal",
+    "effective": "2024-01-01",
+    "term": null
+  },
+  "SYN10000002": {
+    "lob": "Medi-Cal",
+    "effective": "2025-03-01",
+    "term": null
+  },
+  "SYN10000003": {
+    "lob": "OneCare (D-SNP)",
+    "effective": "2023-07-01",
+    "term": null
+  },
+  "SYN10000004": {
+    "lob": "Medi-Cal",
+    "effective": "2022-01-01",
+    "term": "2026-02-28"
+  },
+  "SYN10000005": {
+    "lob": "Covered California",
+    "effective": "2026-01-01",
+    "term": null
+  },
+  "99000001X": {
+    "lob": "Medi-Cal",
+    "effective": "2025-01-01",
+    "term": null
+  }
+}

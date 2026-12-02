@@ -1,0 +1,26 @@
+[
+  {
+    "allowedMemberTypes": ["User"],
+    "description": "Upload prior authorization requests and view the queue.",
+    "displayName": "PA Intake",
+    "id": "606b31b3-0d9b-4b17-8ff1-b0fb87f571ae",
+    "isEnabled": true,
+    "value": "PA.Intake"
+  },
+  {
+    "allowedMemberTypes": ["User"],
+    "description": "Review cases, view member details (logged) and record decisions.",
+    "displayName": "PA Nurse",
+    "id": "9ac8a91d-c779-4e38-996b-ca525714cc94",
+    "isEnabled": true,
+    "value": "PA.Nurse"
+  },
+  {
+    "allowedMemberTypes": ["User"],
+    "description": "View operations metrics and audit trails.",
+    "displayName": "PA Admin",
+    "id": "2c3bce25-f017-4859-b884-694e5b822ee6",
+    "isEnabled": true,
+    "value": "PA.Admin"
+  }
+]

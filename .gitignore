@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.venv/
+.env
+.localdata/
+.pytest_cache/
+.ruff_cache/
+frontend/node_modules/
+dist/
+backend/.env
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

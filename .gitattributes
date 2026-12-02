@@ -1,0 +1,5 @@
+# Keep LF so deploy.sh runs in Git Bash, WSL and Azure Cloud Shell.
+* text=auto eol=lf
+*.pdf binary
+*.png binary
+*.zip binary

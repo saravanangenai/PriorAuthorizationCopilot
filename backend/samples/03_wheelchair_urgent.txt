@@ -1,0 +1,17 @@
+PRIOR AUTHORIZATION REQUEST - SYNTHETIC DEMO DATA
+Review Type: URGENT / EXPEDITED - member being discharged from hospital
+
+Member Name: Robert Nguyen
+Member ID: SYN10000003
+Date of Birth: 1951-02-17
+Email: rnguyen.demo@example.com
+
+Ordering Provider: Dr. Elena Park, Coastal Rehab Medicine
+NPI: 1452369873
+
+Requested Service: Power wheelchair, Group 2
+HCPCS: K0823
+Diagnosis: G35, R26.2
+
+Clinical Rationale: Member with multiple sclerosis and progressive weakness. Mobility limitation significantly impairs activities of daily living within the home, including toileting and meal preparation. Member cannot safely use a cane, walker, or manual wheelchair due to upper extremity weakness and fall history. Face-to-face mobility examination completed by the treating practitioner on 11/18/2026. Home assessment confirming the device can be used inside the home is scheduled.
+

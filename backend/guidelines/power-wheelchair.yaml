@@ -1,0 +1,34 @@
+id: power-wheelchair
+version: 1
+policy_id: MP-312
+approved_by: "Sample UM Medical Director (synthetic)"
+cpt_codes: ["K0813-K0864"]
+criteria:
+  - id: adl_impairment
+    question: Mobility limitation impairs activities of daily living in the home?
+    fact: adl_impairment
+    type: boolean
+    rule: "== true"
+    policy_section: Coverage Criteria
+    hints: ["activities of daily living|toileting|meal"]
+  - id: no_lesser_device
+    question: Member cannot safely use a cane, walker or manual wheelchair?
+    fact: cannot_use_lesser_device
+    type: boolean
+    rule: "== true"
+    policy_section: Coverage Criteria
+    hints: ["cane|walker|manual wheelchair"]
+  - id: face_to_face
+    question: Face-to-face mobility examination completed?
+    fact: face_to_face_done
+    type: boolean
+    rule: "== true"
+    policy_section: Coverage Criteria
+    hints: ["face-to-face|face to face"]
+  - id: home_assessment
+    question: Home assessment confirms the device can be used at home?
+    fact: home_assessment_done
+    type: boolean
+    rule: "== true"
+    policy_section: Coverage Criteria
+    hints: ["home assessment"]

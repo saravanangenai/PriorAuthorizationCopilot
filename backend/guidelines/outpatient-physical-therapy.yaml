@@ -1,0 +1,27 @@
+id: outpatient-physical-therapy
+version: 2
+policy_id: MP-204
+approved_by: "Sample UM Medical Director (synthetic)"
+cpt_codes: ["97110", "97140", "97161", "97162", "97163"]
+criteria:
+  - id: functional_limitation
+    question: Functional limitation measured with a standardized tool?
+    fact: functional_limitation_measured
+    type: boolean
+    rule: "== true"
+    policy_section: Coverage Criteria
+    hints: ["functional limitation|koos|outcome"]
+  - id: plan_of_care
+    question: Signed plan of care with measurable goals?
+    fact: plan_of_care_signed
+    type: boolean
+    rule: "== true"
+    policy_section: Coverage Criteria
+    hints: ["plan of care"]
+  - id: progress
+    question: Objective progress since the last authorization?
+    fact: objective_progress
+    type: boolean
+    rule: "== true"
+    policy_section: Coverage Criteria
+    hints: ["progress"]

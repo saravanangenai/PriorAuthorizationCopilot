@@ -1,0 +1,35 @@
+# Versioned decision tree. A clinical lead approves each version; code evaluates it.
+id: mri-lumbar-spine
+version: 3
+policy_id: MP-101
+approved_by: "Sample UM Medical Director (synthetic)"
+cpt_codes: ["72148", "72149", "72158"]
+criteria:
+  - id: symptom_duration
+    question: Low back pain with radiculopathy for at least 6 weeks?
+    fact: symptom_duration_weeks
+    type: number
+    rule: ">= 6"
+    policy_section: Coverage Criteria
+    hints: ["radiculopathy|back pain", "week"]
+  - id: physical_therapy
+    question: At least 6 weeks of physical therapy tried?
+    fact: pt_weeks
+    type: number
+    rule: ">= 6"
+    policy_section: Coverage Criteria
+    hints: ["physical therapy", "week"]
+  - id: anti_inflammatory
+    question: Anti-inflammatory medication tried?
+    fact: nsaid_trial
+    type: boolean
+    rule: "== true"
+    policy_section: Coverage Criteria
+    hints: ["anti-inflammatory|nsaid|naproxen|ibuprofen"]
+  - id: neuro_exam
+    question: Neurological examination findings documented?
+    fact: neuro_findings_documented
+    type: boolean
+    rule: "== true"
+    policy_section: Coverage Criteria
+    hints: ["neurolog|reflex|sensation"]

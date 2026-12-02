@@ -1,0 +1,17 @@
+PRIOR AUTHORIZATION REQUEST - SYNTHETIC DEMO DATA
+Review Type: Standard
+
+Patient Name: Linda Okafor
+Member ID: SYN10000004
+DOB: 06/05/1969
+SSN: 123-45-6789
+
+Ordering Provider: Dr. Mark Ellis
+NPI: 1765432100
+
+Requested Service: Outpatient physical therapy, 12 additional visits
+CPT: 97110, 97140
+Diagnosis: M17.11
+
+Clinical Rationale: Right knee osteoarthritis. Functional limitation measured with KOOS score of 48. Signed plan of care with measurable functional goals attached. Objective progress toward goals since the last authorization period: knee flexion improved from 95 to 110 degrees.
+

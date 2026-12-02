@@ -1,0 +1,16 @@
+PRIOR AUTHORIZATION REQUEST - SYNTHETIC DEMO DATA
+Review Type: Standard
+
+Patient Name: James Whitfield
+Member ID: SYN10000002
+DOB: 09/30/1985
+
+Ordering Provider: Dr. Priya Raman
+NPI: 1987654328
+
+Requested Service: MRI lumbar spine
+CPT: 72148
+Diagnosis: M54.50
+
+Clinical Rationale: Patient reports low back pain for 2 weeks after lifting boxes at work. Requests imaging to rule out disc problem. Taking ibuprofen as needed.
+

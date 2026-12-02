@@ -1,0 +1,18 @@
+PRIOR AUTHORIZATION REQUEST - SYNTHETIC DEMO DATA
+Review Type: Standard
+
+Patient Name: Maria Delgado
+Member ID: SYN10000001
+DOB: 04/12/1978
+Phone: (714) 555-0142
+Address: 1450 Harbor Blvd
+
+Ordering Provider: Dr. Alan Chu, Orange Spine Associates
+NPI: 1234567893
+
+Requested Service: MRI lumbar spine without contrast
+CPT: 72148
+Diagnosis: M54.16, M51.26
+
+Clinical Rationale: Patient has low back pain with radiculopathy radiating to the left leg, persisting for 10 weeks. Failed conservative therapy including 8 weeks of physical therapy and anti-inflammatory medication (naproxen). Neurological examination findings: diminished left ankle reflex and decreased sensation in the L5 distribution, documented in clinical notes dated 11/02/2026.
+
