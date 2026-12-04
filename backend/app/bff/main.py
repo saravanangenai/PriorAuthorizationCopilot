@@ -9,7 +9,9 @@ uploads, queues them for the worker, and serves results and reviews.
 
 from __future__ import annotations
 
+import asyncio
 import io
+import logging
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -17,12 +19,32 @@ from datetime import UTC, datetime
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
-from app.auth import Role, User, current_user, require
+from app.auth import Role, User, current_user, require, user_store
 from app.bootstrap import Runtime, build_runtime
 from app.config import Settings, get_settings
+from app.login import COOKIE, LoginLimiter, issue_token
 from app.models import CaseMessage, CaseResult, CaseSummary, ReviewAction, ReviewRequest, Route, Status
 from app.pipeline.redaction import RedactionResult
+
+log = logging.getLogger(__name__)
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+
+
+def _client_ip(request: Request) -> str:
+    """Behind Caddy (on the same host) the real client is in X-Forwarded-For."""
+    peer = request.client.host if request.client else "unknown"
+    if peer in {"127.0.0.1", "::1"}:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+    return peer
+
 
 ALLOWED = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".tif": "image/tiff", ".tiff": "image/tiff", ".txt": "text/plain", ".md": "text/markdown"}
 ANY = (Role.INTAKE, Role.NURSE, Role.ADMIN)
@@ -46,6 +68,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         yield
         await rt.close()
 
+    if settings.auth_mode == "jwt":
+        secret = settings.jwt_secret.get_secret_value() if settings.jwt_secret else ""
+        if len(secret) < 32:
+            raise RuntimeError("AUTH_MODE=jwt needs JWT_SECRET of at least 32 characters")
+    limiter = LoginLimiter()
+
     app = FastAPI(title="PA AI POC - BFF", version="0.1.0", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
 
     app.dependency_overrides[get_settings] = lambda: settings  # auth uses this app's settings
@@ -67,6 +95,44 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/health", include_in_schema=False)
     async def health() -> dict:
         return {"status": "ok"}
+
+    if settings.auth_mode == "jwt":
+
+        @app.middleware("http")
+        async def csrf_guard(request: Request, call_next):
+            # SameSite=Strict already stops cross-site cookies; this custom header is a
+            # second check that a cross-site form post can't add.
+            if request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.url.path.startswith("/api") and request.headers.get("x-requested-with") != "XMLHttpRequest":
+                return JSONResponse({"detail": "Missing X-Requested-With header"}, status_code=403)
+            return await call_next(request)
+
+    @app.get("/api/auth/config")
+    async def auth_config() -> dict:
+        """Public: tells the UI how users sign in."""
+        return {"mode": settings.auth_mode}
+
+    @app.post("/api/auth/login")
+    async def login(body: LoginRequest, request: Request, response: Response) -> dict:
+        if settings.auth_mode != "jwt":
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Login is not used in this mode")
+        ip = _client_ip(request)
+        if limiter.blocked(ip, body.username):
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many failed attempts; try again in a few minutes")
+        account = await asyncio.to_thread(user_store(settings.resolved_users_file).verify, body.username, body.password)
+        if not account or not account.roles:
+            limiter.failed(ip, body.username)
+            log.warning("auth.login_failed", extra={"username": body.username[:64], "ip": ip})
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Wrong username or password")
+        limiter.succeeded(ip, body.username)
+        token = issue_token(account, settings.jwt_secret.get_secret_value(), settings.jwt_ttl_minutes)
+        response.set_cookie(COOKIE, token, max_age=settings.jwt_ttl_minutes * 60, httponly=True, secure=settings.cookie_secure, samesite="strict", path="/")
+        log.info("auth.login", extra={"username": account.username, "ip": ip})
+        return {"name": account.name, "roles": sorted(account.roles), "mode": settings.auth_mode}
+
+    @app.post("/api/auth/logout")
+    async def logout(response: Response) -> dict:
+        response.delete_cookie(COOKIE, path="/", secure=settings.cookie_secure, httponly=True, samesite="strict")
+        return {"ok": True}
 
     @app.get("/api/me")
     async def me(user: User = Depends(current_user)) -> dict:

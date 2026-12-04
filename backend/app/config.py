@@ -28,7 +28,13 @@ class Settings(BaseSettings):
     # dev:      local runs; the user and roles come from DEV_USER / DEV_ROLES.
     # demo:     hosted demo with NO sign-in (e.g. Cloud Run). Everyone is a demo
     #           user; the UI's role switcher picks roles. Synthetic data only.
-    auth_mode: Literal["easyauth", "dev", "demo"] = "dev"
+    # jwt:      username/password login (users file + argon2), session in an HttpOnly
+    #           cookie. For the public e2-micro VM behind Caddy HTTPS.
+    auth_mode: Literal["easyauth", "dev", "demo", "jwt"] = "dev"
+    jwt_secret: SecretStr | None = None  # required for jwt; generated on the VM, never committed
+    jwt_ttl_minutes: int = 480  # one shift
+    users_file: Path | None = None  # default: <LOCAL_DATA_DIR>/users.json
+    cookie_secure: bool = True  # False only for plain-http local testing
     dev_user: str = "dev.nurse@example.com"
     dev_roles: str = "PA.Intake,PA.Nurse,PA.Admin"
     # Roles given to a signed-in user whose token has no app roles (single-user POC).
@@ -42,10 +48,15 @@ class Settings(BaseSettings):
     queue_max_delivery: int = 5  # must match the queue's maxDeliveryCount
 
     # --- AI ----------------------------------------------------------------
-    llm_provider: Literal["azure_openai", "openai", "mock"] = "mock"
+    llm_provider: Literal["azure_openai", "openai", "groq", "mock"] = "mock"
     azure_openai_endpoint: str | None = None
     openai_api_key: SecretStr | None = None  # LLM_PROVIDER=openai; Secret Manager on Cloud Run
     openai_base_url: str | None = None  # optional; default https://api.openai.com/v1
+    # LLM_PROVIDER=groq: chat on Groq (OpenAI-compatible API). Groq has no embeddings,
+    # so embeddings use OpenAI when OPENAI_API_KEY is set, else local hashed vectors
+    # (keyword BM25 still does most of the policy matching).
+    groq_api_key: SecretStr | None = None
+    groq_base_url: str = "https://api.groq.com/openai/v1"
     chat_deployment: str = "gpt-5.4-mini"
     reasoning_effort: str | None = "low"  # gpt-5 family; set empty for non-reasoning models
     llm_temperature: float | None = None  # only for non-reasoning models (e.g. 0)
@@ -58,7 +69,10 @@ class Settings(BaseSettings):
     ocr_enabled: bool = True
     ocr_dpi: int = 200
     ocr_lang: str = "eng"
-    ocr_psm: int = 6  # Tesseract page layout: 6 = one block; keeps form table columns on one line
+    ocr_psm: int = 6
+    # PHI redaction: pattern rules always; plus Presidio name detection when "presidio"
+    # (needs presidio-analyzer and the spaCy en_core_web_sm model; ~180 MB RAM).
+    redaction_ner: Literal["none", "presidio"] = "none"  # Tesseract page layout: 6 = one block; keeps form table columns on one line
 
     # --- Optional LangSmith tracing (off by default) --------------------------
     # Traces carry prompts and model output. The pipeline only sends redacted
@@ -68,6 +82,11 @@ class Settings(BaseSettings):
     langsmith_api_key: SecretStr | None = None  # local .env, or a Key Vault reference in Azure
     langsmith_project: str = "pa-ai-poc"
     langsmith_endpoint: str = "https://api.smith.langchain.com"  # US; EU: https://eu.api.smith.langchain.com
+    # Optional Langfuse tracing (off by default); same rules as LangSmith above.
+    langfuse_tracing: bool = False
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: SecretStr | None = None
+    langfuse_host: str = "https://us.cloud.langfuse.com"
 
     # --- Local mode (no Azure) ---------------------------------------------------
     local_data_dir: Path = BASE_DIR / ".localdata"
@@ -82,6 +101,10 @@ class Settings(BaseSettings):
     prompts_dir: Path = BASE_DIR / "prompts"
     members_file: Path = BASE_DIR / "data" / "members.json"
     static_dir: Path = BASE_DIR / "app" / "static"
+
+    @property
+    def resolved_users_file(self) -> Path:
+        return self.users_file or (self.local_data_dir / "users.json")
 
     @property
     def is_azure(self) -> bool:

@@ -9,6 +9,7 @@ message skips completed steps, so model calls are not repeated.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -80,7 +81,7 @@ async def process_case(svc: Services, case_id: str, attempt: int) -> CaseResult:
         # 2. Redact PHI; the token map goes to the PHI vault
         red = await cp.get("redact")
         if red is None:
-            r = redact(parsed["markdown"])
+            r = await asyncio.to_thread(redact, parsed["markdown"])  # NER is CPU-bound
             await store.save_phi(case_id, r.mapping)
             red = await cp.put("redact", {"text": r.text, "counts": r.counts})
         notes = red["text"]

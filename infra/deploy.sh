@@ -95,7 +95,7 @@ az webapp deploy -g "$RG" -n "$BFF" --src-path "$ROOT/dist/app.zip" --type zip -
 az webapp deploy -g "$RG" -n "$WORKER" --src-path "$ROOT/dist/app.zip" --type zip -o none
 
 echo "==> Smoke test"
-for i in $(seq 1 30); do curl -fsS "${BFF_URL}/api/health" >/dev/null 2>&1 && break; sleep 10; done
+for _ in $(seq 1 30); do curl -fsS "${BFF_URL}/api/health" >/dev/null 2>&1 && break; sleep 10; done
 curl -fsS "${BFF_URL}/api/health" && echo
 curl -sS "${WORKER_URL}/health" && echo
 

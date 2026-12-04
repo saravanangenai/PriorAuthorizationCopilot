@@ -1,8 +1,16 @@
 """PHI minimization before any text leaves the trust boundary to an LLM.
 
-Design choice: regex + dictionary redaction instead of Presidio/spaCy. It is
-deterministic, auditable and fits the 1 GB container budget (no NLP models in
-memory). Redaction is reversible *inside* the app only: tokens map back to the
+Two passes:
+1. Pattern rules (always on): deterministic and auditable. They cover the
+   identifiers with a known shape or label: CIN / member ID, MRN, SSN, phone,
+   email, date of birth, street address, and labeled patient names (including
+   the ARF's "Patient Name (Last, First)").
+2. Optional NER (REDACTION_NER=presidio): Presidio with the small spaCy model
+   finds person names written in free text ("Ms. Delgado reports..."). Only
+   PERSON is used; locations and dates gave false positives on clinical text
+   (e.g. the KOOS knee score as a place). Costs ~180 MB of memory.
+
+Redaction is reversible *inside* the app only: tokens map back to the
 original values in the PHI vault so reviewers see real data while the LLM never does.
 
 In production behind a Microsoft BAA, Azure OpenAI may legally receive PHI;
@@ -11,8 +19,16 @@ minimization is still applied as defense in depth (send only what is needed).
 
 from __future__ import annotations
 
+import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
+
+log = logging.getLogger(__name__)
+
+# (start, end, kind) spans found by an NER engine in already rule-redacted text.
+NerFn = Callable[[str], list[tuple[int, int, str]]]
+_ner: NerFn | None = None
 
 # Order matters: more specific patterns first.
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -51,7 +67,33 @@ class RedactionResult:
         return text
 
 
-def redact(text: str) -> RedactionResult:
+def configure_ner(engine: str) -> None:
+    """Load the NER pass once at startup (REDACTION_NER=presidio), or turn it off."""
+    global _ner
+    _ner = _presidio_ner() if engine == "presidio" else None
+
+
+def _presidio_ner() -> NerFn:
+    from presidio_analyzer import AnalyzerEngine
+    from presidio_analyzer.nlp_engine import NlpEngineProvider
+
+    nlp = NlpEngineProvider(nlp_configuration={"nlp_engine_name": "spacy", "models": [{"lang_code": "en", "model_name": "en_core_web_sm"}]}).create_engine()
+    engine = AnalyzerEngine(nlp_engine=nlp, supported_languages=["en"])
+    log.info("redaction.ner_loaded", extra={"engine": "presidio", "model": "en_core_web_sm"})
+
+    def find(text: str) -> list[tuple[int, int, str]]:
+        spans = []
+        for r in engine.analyze(text=text, language="en", entities=["PERSON"], score_threshold=0.6):
+            value = text[r.start : r.end].split("\n", 1)[0].rstrip(" ,;:")  # a name never spans lines
+            if len(value) < 3 or value.isupper() or "<" in value or ">" in value:
+                continue  # headings in capitals, or text that is already a token
+            spans.append((r.start, r.start + len(value), "PERSON"))
+        return spans
+
+    return find
+
+
+def redact(text: str, ner: NerFn | None = None) -> RedactionResult:
     mapping: dict[str, str] = {}
     reverse: dict[tuple[str, str], str] = {}
     counters: dict[str, int] = {}
@@ -78,4 +120,14 @@ def redact(text: str) -> RedactionResult:
             return _token(kind, m.group(0))
 
         text = pattern.sub(_sub, text)
+
+    finder = ner or _ner
+    if finder is not None:
+        # Replace from the end so earlier offsets stay valid; skip overlaps.
+        last_start = len(text) + 1
+        for start, end, kind in sorted(finder(text), key=lambda x: x[0], reverse=True):
+            if end > last_start:
+                continue
+            text = text[:start] + _token(kind, text[start:end]) + text[end:]
+            last_start = start
     return RedactionResult(text=text, mapping=mapping)

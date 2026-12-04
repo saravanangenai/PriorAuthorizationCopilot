@@ -44,11 +44,13 @@ class _OpenAIChatLLM(LLM):
 
     name = "openai_compatible"
 
-    def __init__(self, client, chat: str, embedding: str, reasoning_effort: str | None, temperature: float | None) -> None:  # noqa: ANN001
+    def __init__(self, client, chat: str, embedding: str, reasoning_effort: str | None, temperature: float | None, embed_client=None, local_embeddings: bool = False) -> None:  # noqa: ANN001
         from app.platform.tracing import wrap_llm_client
 
         # Wrapped for LangSmith only when tracing is configured; otherwise unchanged.
         self._client = wrap_llm_client(client)
+        self._embed_client = wrap_llm_client(embed_client) if embed_client is not None else self._client
+        self._local_embeddings = local_embeddings
         self._chat, self._embedding = chat, embedding
         # Reasoning models (gpt-5 family) take reasoning_effort and reject temperature;
         # older chat models take temperature. Only send what is configured.
@@ -59,13 +61,22 @@ class _OpenAIChatLLM(LLM):
             self._extra["temperature"] = temperature
 
     async def json(self, system: str, user: str, *, task: str) -> LLMResult:
+        from openai import BadRequestError
+
         start = time.perf_counter()
-        resp = await self._client.chat.completions.create(
-            model=self._chat,
-            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-            response_format={"type": "json_object"},
-            **self._extra,
-        )
+        for attempt in (1, 2):
+            try:
+                resp = await self._client.chat.completions.create(
+                    model=self._chat,
+                    messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+                    response_format={"type": "json_object"},
+                    **self._extra,
+                )
+                break
+            except BadRequestError as exc:
+                # Groq rejects a reply that isn't valid JSON (json_validate_failed): try once more.
+                if attempt == 2 or (getattr(exc, "code", None) != "json_validate_failed" and "json_validate_failed" not in str(exc)):
+                    raise
         text = resp.choices[0].message.content or "{}"
         return LLMResult(
             data=json.loads(text),
@@ -76,9 +87,11 @@ class _OpenAIChatLLM(LLM):
         )
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
+        if self._local_embeddings:
+            return [hashing_embed(t) for t in texts]
         out: list[list[float]] = []
         for i in range(0, len(texts), 64):
-            resp = await self._client.embeddings.create(model=self._embedding, input=texts[i : i + 64])
+            resp = await self._embed_client.embeddings.create(model=self._embedding, input=texts[i : i + 64])
             out.extend(d.embedding for d in resp.data)
         return out
 
@@ -91,9 +104,11 @@ class AzureOpenAILLM(_OpenAIChatLLM):
 
     def __init__(self, endpoint: str, chat: str, embedding: str, reasoning_effort: str | None, temperature: float | None) -> None:
         from azure.identity.aio import get_bearer_token_provider
-        from openai import AsyncOpenAI
 
         from app.platform.azure_clients import credential
+        from app.platform.tracing import openai_client_class
+
+        AsyncOpenAI = openai_client_class()  # noqa: N806  (Langfuse-traced class when enabled)
 
         token_provider = get_bearer_token_provider(credential(), "https://ai.azure.com/.default")
         client = AsyncOpenAI(base_url=endpoint.rstrip("/") + "/openai/v1/", api_key=token_provider, max_retries=4, timeout=90)
@@ -109,10 +124,27 @@ class OpenAIDirectLLM(_OpenAIChatLLM):
     name = "openai"
 
     def __init__(self, api_key: str, base_url: str | None, chat: str, embedding: str, reasoning_effort: str | None, temperature: float | None) -> None:
-        from openai import AsyncOpenAI
+        from app.platform.tracing import openai_client_class
 
-        client = AsyncOpenAI(api_key=api_key, base_url=base_url or None, max_retries=4, timeout=90)
+        client = openai_client_class()(api_key=api_key, base_url=base_url or None, max_retries=4, timeout=90)
         super().__init__(client, chat, embedding, reasoning_effort, temperature)
+
+
+class GroqLLM(_OpenAIChatLLM):
+    """Chat on Groq through its OpenAI-compatible API. Groq has no embeddings
+    endpoint: embeddings go to OpenAI when an OpenAI key is set, otherwise to
+    local hashed vectors (no model, no memory cost). Not covered by a Microsoft
+    or Google BAA: synthetic data only."""
+
+    name = "groq"
+
+    def __init__(self, api_key: str, base_url: str, chat: str, reasoning_effort: str | None, temperature: float | None, openai_api_key: str | None, embedding: str) -> None:
+        from app.platform.tracing import openai_client_class
+
+        cls = openai_client_class()
+        client = cls(api_key=api_key, base_url=base_url, max_retries=4, timeout=90)
+        embed_client = cls(api_key=openai_api_key, max_retries=4, timeout=90) if openai_api_key else None
+        super().__init__(client, chat, embedding, reasoning_effort, temperature, embed_client=embed_client, local_embeddings=embed_client is None)
 
 
 _WORD = re.compile(r"[a-z0-9]+")
@@ -177,6 +209,12 @@ def build_llm(settings: Settings) -> LLM:
         if not key:
             raise RuntimeError("OPENAI_API_KEY is not set")
         return OpenAIDirectLLM(key, settings.openai_base_url, settings.chat_deployment, settings.embedding_deployment, settings.reasoning_effort, settings.llm_temperature)
+    if settings.llm_provider == "groq":
+        gkey = settings.groq_api_key.get_secret_value() if settings.groq_api_key else ""
+        if not gkey:
+            raise RuntimeError("GROQ_API_KEY is not set")
+        okey = settings.openai_api_key.get_secret_value() if settings.openai_api_key else None
+        return GroqLLM(gkey, settings.groq_base_url, settings.chat_deployment, settings.reasoning_effort, settings.llm_temperature, okey or None, settings.embedding_deployment)
     return MockLLM()
 
 
@@ -240,7 +278,27 @@ class LocalReader(DocReader):
         if name.endswith(".pdf") or content_type == "application/pdf":
             # CPU-bound and blocking: keep it off the event loop so the UI stays responsive.
             return await asyncio.to_thread(self._read_pdf, data)
+        if name.endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff")) or content_type.startswith("image/"):
+            if not self.ocr_enabled:
+                raise UnsupportedDocument("Image uploads need OCR; set OCR_ENABLED=true")
+            return await asyncio.to_thread(self._read_image, data)
         raise UnsupportedDocument(f"Unsupported file type for local mode: {filename}")
+
+    def _read_image(self, data: bytes) -> ParsedDocument:
+        """PNG/JPEG, or multi-page TIFF (typical for faxes): OCR each frame."""
+        from PIL import Image, ImageSequence
+
+        pages, confs = [], []
+        with Image.open(io.BytesIO(data)) as img:
+            for frame in ImageSequence.Iterator(img):
+                text, conf = self._ocr_image(frame.convert("L"))
+                pages.append(text)
+                if conf is not None:
+                    confs.append(conf)
+        full = "\n<!-- PageBreak -->\n".join(pages)
+        if not full.strip():
+            raise UnsupportedDocument("OCR found no text in the image")
+        return ParsedDocument(full, len(pages), round(sum(confs) / len(confs), 3) if confs else None, "local-tesseract")
 
     def _read_pdf(self, data: bytes) -> ParsedDocument:
         import pdfplumber
@@ -268,7 +326,6 @@ class LocalReader(DocReader):
 
     def _ocr_page(self, data: bytes, index: int) -> tuple[str, float | None]:
         import pypdfium2 as pdfium
-        import pytesseract
 
         pdf = pdfium.PdfDocument(data)
         try:
@@ -276,11 +333,17 @@ class LocalReader(DocReader):
         finally:
             pdf.close()
         try:
-            d = pytesseract.image_to_data(image, lang=self.ocr_lang, config=f"--psm {self.ocr_psm}", output_type=pytesseract.Output.DICT)
-        except pytesseract.TesseractNotFoundError as exc:
-            raise UnsupportedDocument("Scanned PDF needs OCR, but Tesseract is not installed") from exc
+            return self._ocr_image(image)
         finally:
             image.close()
+
+    def _ocr_image(self, image) -> tuple[str, float | None]:  # noqa: ANN001  (PIL.Image)
+        import pytesseract
+
+        try:
+            d = pytesseract.image_to_data(image, lang=self.ocr_lang, config=f"--psm {self.ocr_psm}", output_type=pytesseract.Output.DICT)
+        except pytesseract.TesseractNotFoundError as exc:
+            raise UnsupportedDocument("Scanned pages need OCR, but Tesseract is not installed") from exc
         lines: dict[tuple[int, int, int], list[str]] = {}
         confs: list[float] = []
         for word, conf, block, par, line in zip(d["text"], d["conf"], d["block_num"], d["par_num"], d["line_num"], strict=False):

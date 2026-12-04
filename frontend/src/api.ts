@@ -2,7 +2,14 @@
 // cookie; no tokens in JavaScript.
 
 export type Role = "PA.Intake" | "PA.Nurse" | "PA.Admin";
-export type Me = { name: string; roles: Role[]; mode?: "easyauth" | "dev" | "demo" };
+export type AuthMode = "easyauth" | "dev" | "demo" | "jwt";
+export type Me = { name: string; roles: Role[]; mode?: AuthMode };
+
+export class NotSignedIn extends Error {}
+let authMode: AuthMode = "easyauth";
+export function setAuthMode(mode: AuthMode): void {
+  authMode = mode;
+}
 
 export type CaseSummary = {
   id: string;
@@ -81,8 +88,11 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers: { "X-Requested-With": "XMLHttpRequest", ...(demo !== null ? { "X-Demo-Roles": demo } : {}), ...(init.headers || {}) },
   });
   if (res.status === 401) {
-    window.location.href = `/.auth/login/aad?post_login_redirect_uri=${encodeURIComponent(window.location.pathname + window.location.hash)}`;
-    throw new Error("Signing in…");
+    if (authMode === "easyauth") {
+      window.location.href = `/.auth/login/aad?post_login_redirect_uri=${encodeURIComponent(window.location.pathname + window.location.hash)}`;
+      throw new Error("Signing in…");
+    }
+    throw new NotSignedIn("Please sign in");
   }
   const body = res.headers.get("content-type")?.includes("json") ? await res.json() : await res.text();
   if (!res.ok) throw new Error(typeof body === "object" && body?.detail ? String(body.detail) : res.statusText);
@@ -90,6 +100,10 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  authConfig: () => call<{ mode: AuthMode }>("/api/auth/config"),
+  login: (username: string, password: string) =>
+    call<Me>("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, password }) }),
+  logout: () => call<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
   me: () => call<Me>("/api/me"),
   list: (status?: string) => call<CaseSummary[]>(`/api/cases${status ? `?status=${status}` : ""}`),
   get: (id: string, reveal = false) => call<CaseDetail>(`/api/cases/${id}${reveal ? "?reveal=true" : ""}`),

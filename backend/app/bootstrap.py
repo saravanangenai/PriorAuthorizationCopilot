@@ -14,7 +14,7 @@ from app.pipeline.run import Services, process_case
 from app.platform.ai import build_llm, build_reader
 from app.platform.queue import Consumer, Publisher, build_queue
 from app.platform.storage import build_store
-from app.platform.tracing import configure_tracing, traced_case
+from app.platform.tracing import configure_langfuse, configure_tracing, shutdown_tracing, traced_case
 
 
 class JsonFormatter(logging.Formatter):
@@ -76,14 +76,20 @@ class Runtime:
             await asyncio.wait({self.worker_task}, timeout=10)
         await self.publisher.close()
         await self.services.store.close()
+        shutdown_tracing()
 
 
 async def build_runtime(settings: Settings, *, load_ai: bool = True) -> Runtime:
     configure_logging(settings.log_level)
     configure_tracing(settings)
+    configure_langfuse(settings)
     llm = build_llm(settings)
     store = build_store(settings)
     publisher, consumer = build_queue(settings)
     knowledge = await load_knowledge(settings, llm) if load_ai else None
+    if load_ai:
+        from app.pipeline.redaction import configure_ner
+
+        await asyncio.to_thread(configure_ner, settings.redaction_ner)  # load the model before the first case
     reader = build_reader(settings) if load_ai else None
     return Runtime(Services(settings, store, llm, reader, knowledge), publisher, consumer)

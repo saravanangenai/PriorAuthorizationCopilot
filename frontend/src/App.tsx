@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, getDemoRoles, setDemoRoles, type AuditEvent, type CaseDetail, type CaseSummary, type Me } from "./api";
+import { NotSignedIn, api, getDemoRoles, setAuthMode, setDemoRoles, type AuditEvent, type CaseDetail, type CaseSummary, type Me } from "./api";
 
 const ROUTE_LABEL: Record<string, [string, string]> = {
   nurse_review_criteria_met: ["Criteria met", "ok"],
@@ -27,12 +27,21 @@ function useHash(): [string, (h: string) => void] {
 export default function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [error, setError] = useState("");
+  const [needsLogin, setNeedsLogin] = useState(false);
   const [hash, go] = useHash();
 
   useEffect(() => {
-    api.me().then(setMe).catch((e) => setError(String(e.message)));
+    api
+      .authConfig()
+      .then((cfg) => {
+        setAuthMode(cfg.mode);
+        return api.me();
+      })
+      .then(setMe)
+      .catch((e) => (e instanceof NotSignedIn ? setNeedsLogin(true) : setError(String(e.message))));
   }, []);
 
+  if (needsLogin) return <Login onDone={(m) => { setMe(m); setNeedsLogin(false); }} />;
   if (error) return <div className="page"><p className="error">{error}</p></div>;
   if (!me) return <div className="page muted">Loading…</div>;
 
@@ -73,6 +82,12 @@ export default function App() {
             <>
               {me.name} <span className="muted">({me.roles.map((r) => r.replace("PA.", "")).join(", ") || "no role"})</span>
               {me.mode === "easyauth" && <> · <a href="/.auth/logout">Sign out</a></>}
+              {me.mode === "jwt" && (
+                <>
+                  {" · "}
+                  <button className="link" onClick={() => api.logout().finally(() => window.location.reload())}>Sign out</button>
+                </>
+              )}
             </>
           )}
         </div>
@@ -310,5 +325,45 @@ function Admin() {
       <h3>By status</h3>
       <ul>{Object.entries(m.by_status).map(([k, v]) => <li key={k}>{k}: {v}</li>)}</ul>
     </section>
+  );
+}
+
+function Login({ onDone }: { onDone: (me: Me) => void }) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    api
+      .login(username.trim(), password)
+      .then(onDone)
+      .catch((err) => setError(err instanceof NotSignedIn ? "Wrong username or password" : String(err.message)))
+      .finally(() => {
+        setBusy(false);
+        setPassword("");
+      });
+  };
+  return (
+    <div className="page">
+      <section className="card login">
+        <h2>PA Review</h2>
+        <p className="muted small">POC · synthetic data only</p>
+        <form onSubmit={submit}>
+          <label>
+            Username
+            <input autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required />
+          </label>
+          <label>
+            Password
+            <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+          </label>
+          {error && <p className="error">{error}</p>}
+          <button disabled={busy || !username || !password}>{busy ? "Signing in…" : "Sign in"}</button>
+        </form>
+      </section>
+    </div>
   );
 }

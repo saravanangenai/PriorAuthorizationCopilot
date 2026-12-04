@@ -1,4 +1,8 @@
-"""Who is calling: App Service built-in auth (Easy Auth) for the BFF.
+"""Who is calling. AUTH_MODE picks how:
+- easyauth: App Service built-in auth (Entra ID), described below.
+- jwt:      our own login (app/login.py); session token in an HttpOnly cookie.
+- demo:     no sign-in; roles from the UI role switcher (synthetic data only).
+- dev:      fixed local user (DEV_USER / DEV_ROLES).
 
 With Easy Auth on, App Service signs the user in with Entra ID, keeps the
 tokens server-side and sends the browser only an HttpOnly session cookie.
@@ -10,9 +14,11 @@ header can be trusted only when Easy Auth is enabled on the app.
 from __future__ import annotations
 
 import base64
+import functools
 import json
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 
 from fastapi import Depends, HTTPException, Request, status
 
@@ -38,6 +44,13 @@ class User:
         return bool(self.roles.intersection(r.value for r in roles))
 
 
+@functools.cache
+def user_store(path: Path):  # noqa: ANN201  (app.login.UserStore; imported lazily)
+    from app.login import UserStore
+
+    return UserStore(path)
+
+
 def _split(value: str) -> frozenset[str]:
     return frozenset(r.strip() for r in value.split(",") if r.strip())
 
@@ -54,6 +67,15 @@ def parse_client_principal(header: str) -> tuple[str, str, frozenset[str]]:
 def current_user(request: Request, settings: Settings = Depends(get_settings)) -> User:
     if settings.auth_mode == "dev":
         return User(id=settings.dev_user, name=settings.dev_user, roles=_split(settings.dev_roles))
+    if settings.auth_mode == "jwt":
+        from app.login import COOKIE, read_token
+
+        secret = settings.jwt_secret.get_secret_value() if settings.jwt_secret else ""
+        username = read_token(request.cookies.get(COOKIE, ""), secret) if secret else None
+        account = user_store(settings.resolved_users_file).get(username) if username else None
+        if not account:  # no/expired/forged cookie, or the user was removed
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not signed in")
+        return User(id=account.username, name=account.name, roles=account.roles)
     if settings.auth_mode == "demo":
         # No sign-in. The UI's role switcher sends X-Demo-Roles; only known roles count.
         # This is NOT access control: use demo mode only for synthetic data.

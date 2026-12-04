@@ -1,4 +1,4 @@
-"""Optional LangSmith tracing.
+"""Optional LLM tracing: LangSmith and/or Langfuse (both off by default).
 
 Off unless LANGSMITH_TRACING=true and LANGSMITH_API_KEY are set. When on:
 - every Azure OpenAI call is traced (prompt, response, tokens, latency) by
@@ -21,7 +21,8 @@ from typing import Any
 from app.config import Settings
 
 log = logging.getLogger(__name__)
-_enabled = False
+_enabled = False  # LangSmith
+_langfuse = False
 
 
 def configure_tracing(settings: Settings) -> bool:
@@ -44,8 +45,47 @@ def configure_tracing(settings: Settings) -> bool:
     return True
 
 
+def configure_langfuse(settings: Settings) -> bool:
+    """Langfuse reads LANGFUSE_* env vars; export them from settings. Returns True if on."""
+    global _langfuse
+    _langfuse = False
+    if not settings.langfuse_tracing:
+        return False
+    secret = settings.langfuse_secret_key.get_secret_value() if settings.langfuse_secret_key else ""
+    if not settings.langfuse_public_key or not secret:
+        log.warning("tracing.disabled", extra={"reason": "LANGFUSE_TRACING=true but LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY are empty"})
+        return False
+    os.environ["LANGFUSE_PUBLIC_KEY"] = settings.langfuse_public_key
+    os.environ["LANGFUSE_SECRET_KEY"] = secret
+    os.environ["LANGFUSE_HOST"] = settings.langfuse_host
+    os.environ["LANGFUSE_TRACING_ENABLED"] = "true"
+    _langfuse = True
+    log.info("tracing.enabled", extra={"backend": "langfuse", "host": settings.langfuse_host})
+    return True
+
+
 def tracing_enabled() -> bool:
-    return _enabled
+    return _enabled or _langfuse
+
+
+def langfuse_enabled() -> bool:
+    return _langfuse
+
+
+def openai_client_class():  # noqa: ANN201
+    """AsyncOpenAI, or Langfuse's traced drop-in when Langfuse is on (same constructor)."""
+    if _langfuse:
+        from langfuse.openai import AsyncOpenAI
+    else:
+        from openai import AsyncOpenAI
+    return AsyncOpenAI
+
+
+def shutdown_tracing() -> None:
+    if _langfuse:
+        from langfuse import get_client
+
+        get_client().flush()
 
 
 def wrap_llm_client[T](client: T) -> T:
@@ -58,6 +98,15 @@ def wrap_llm_client[T](client: T) -> T:
 
 async def traced_case[T](case_id: str, attempt: int, fn: Callable[[], Awaitable[T]]) -> T:
     """Run one case as a single parent trace; inputs are IDs only."""
+    if _langfuse:
+        from langfuse import get_client
+
+        with get_client().start_as_current_observation(name="process_case", as_type="chain", metadata={"case_id": case_id, "attempt": attempt}):
+            return await _langsmith_case(case_id, attempt, fn)
+    return await _langsmith_case(case_id, attempt, fn)
+
+
+async def _langsmith_case[T](case_id: str, attempt: int, fn: Callable[[], Awaitable[T]]) -> T:
     if not _enabled:
         return await fn()
     from langsmith import traceable

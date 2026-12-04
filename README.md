@@ -1,8 +1,11 @@
-# PA AI POC: prior-authorization review on Azure or Google Cloud Run (minimal services)
+# PA AI POC: prior-authorization review on Azure, Google Cloud Run or a free e2-micro VM
 
 A proof of concept of the *Prior Authorization AI – Production MVP Design*, cut down to the fewest Azure services that still show the full flow: upload, AI-assisted evidence review against policy, nurse decision, and audit.
 
-> Two ways to run it from the same code: **Azure** (App Service + Service Bus + Azure OpenAI + Document Intelligence, Entra ID sign-in), or **Google Cloud Run** (one 1 GiB service, OpenAI API, local PDF/OCR reader, demo mode). See [Deploy to Google Cloud Run](#deploy-to-google-cloud-run-1-gib).
+> Three ways to run it from the same code:
+> - **Azure**: App Service + Service Bus + Azure OpenAI + Document Intelligence, Entra ID sign-in.
+> - **Google Cloud Run**: one 1 GiB service, OpenAI API, local PDF/OCR reader, demo mode. See [Deploy to Google Cloud Run](#deploy-to-google-cloud-run-1-gib).
+> - **Google e2-micro VM** (free tier, 1 GB): Groq, Presidio, Langfuse, HTTPS with login. See [Deploy to an e2-micro VM](#deploy-to-an-e2-micro-vm-free-tier-1-gb).
 
 > **Synthetic data only.** Policies, members and requests are fictional. The AI organizes evidence; a licensed clinician makes every decision. There is no deny route.
 
@@ -72,7 +75,7 @@ py -3.12 -m venv .venv
 pip install -r requirements-dev.txt
 copy .env.example .env                 # optional; defaults need nothing
 uvicorn app.bff.main:app --port 8000   # open http://localhost:8000
-pytest -q                              # 34 tests
+pytest -q                              # 56 tests (Presidio tests need requirements-presidio.txt)
 ruff check .
 ```
 
@@ -131,6 +134,52 @@ Tear down: `gcloud run services delete pa-ai-poc --region us-west2`, `gcloud sto
 - **One instance** (`max-instances 1`): the in-memory queue and file store need a single process. To scale out: Pub/Sub for the queue and Firestore or Cloud SQL for cases.
 - **Scanned forms:** OCR reads text but not checkboxes or table columns reliably. Scanned ARFs usually go to the model fallback or intake staff for codes and urgency. Digital PDFs parse fully.
 
+## Deploy to an e2-micro VM (free tier, 1 GB)
+
+One always-on VM runs everything behind HTTPS with a real login.
+
+| Piece | On the VM |
+|---|---|
+| Machine | **e2-micro** (2 shared vCPU, 1 GB RAM), Ubuntu 24.04 minimal, 30 GB standard disk, **us-west1** (free-tier regions: us-west1, us-central1, us-east1); 2 GB swap file |
+| Run | Python 3.12 venv + **systemd** (restarts on failure and reboot, capped at 800 MB, sandboxed); one gunicorn worker on `127.0.0.1:8000` |
+| HTTPS | **Caddy** with a free Let's Encrypt certificate. No domain needed: `<ip>.sslip.io` points to the VM's static IP. Or set `DOMAIN` to your own |
+| Sign-in | `AUTH_MODE=jwt`: username/password (argon2id hashes), session in an HttpOnly, Secure, SameSite=Strict cookie, 8-hour expiry, 5 failed tries per 5 min, roles re-read on every request |
+| AI | **Groq** `openai/gpt-oss-120b` for chat; **OpenAI** `text-embedding-3-small` if you give a key, otherwise local hashed vectors (BM25 still does most of the policy matching) |
+| PHI redaction | Pattern rules (CIN, MRN, SSN, phone, DOB, address, labeled names) + **Presidio** names in free text |
+| Tracing | **Langfuse** (optional, `LANGFUSE=true`): one trace per case with the model calls nested |
+| Secrets | **Secret Manager**: Groq, OpenAI, Langfuse keys and the session-signing key. Loaded at boot into `/run` (memory only) |
+| Access | Ports 80/443 open; SSH only through **IAP** (no public port 22) |
+| Data | `/var/lib/pa-ai-poc` on the VM's disk |
+
+Measured memory for the app with Presidio on (gunicorn, two 30-page scans OCR'd back to back): **251 MB idle, 396 MB peak**. With Ubuntu minimal and Caddy, expect about 650–700 MB in use. OCR is slower on e2-micro's shared CPU than on a laptop.
+
+### Deploy
+
+From Git Bash, WSL or Cloud Shell, logged in with `gcloud auth login`:
+
+```bash
+cd PriorAuthorization
+PROJECT=<gcp-project-id> ./infra/gcp-vm/deploy.sh           # asks for the Groq key (and optional OpenAI key) once
+# create the first user (asks for a password, min 12 characters)
+gcloud compute ssh pa-ai-poc --zone us-west1-b --tunnel-through-iap -- -t sudo pa-users add admin --roles PA.Admin,PA.Nurse,PA.Intake
+```
+
+Open the printed `https://...sslip.io` address and sign in. More users: `sudo pa-users add nurse1 --roles PA.Nurse`; also `pa-users roles`, `remove`, `list`.
+
+Options: `ZONE` (default `us-west1-b`), `DOMAIN`, `CHAT_MODEL`, `EMBED_MODEL`, `REDACTION_NER=none` (saves ~180 MB), `LANGFUSE=true`, `LANGFUSE_HOST`. Rerun the script to deploy new code (it keeps the last 3 releases).
+
+Operate:
+- Logs: `gcloud compute ssh pa-ai-poc --zone us-west1-b --tunnel-through-iap -- sudo journalctl -u pa-ai-poc -n 100`
+- Memory: `... -- free -m` and `systemctl status pa-ai-poc`
+- Rotate a key: `printf '%s' "$NEW" | gcloud secrets versions add groq-api-key --data-file=-`, then `sudo systemctl restart pa-ai-poc-secrets pa-ai-poc` on the VM
+- Backup: `gcloud compute disks snapshot pa-ai-poc --zone us-west1-b`
+
+Costs: the e2-micro VM and 30 GB standard disk are in the free tier. The **static external IP**, outbound traffic above 1 GB/month, snapshots, Groq/OpenAI usage and Langfuse beyond its free plan can cost money. Set a budget alert.
+
+Tear down: `gcloud compute instances delete pa-ai-poc --zone us-west1-b`, `gcloud compute addresses delete pa-ai-poc-ip --region us-west1`, `gcloud compute firewall-rules delete pa-ai-poc-allow-web pa-ai-poc-allow-iap-ssh`, and the secrets.
+
+**Still synthetic data only:** Groq, OpenAI and Langfuse cloud are not covered by a HIPAA BAA here, and a single VM has no high availability.
+
 ## Pipeline (worker)
 
 Parse (Document Intelligence) → redact PHI (tokens; vault in Table) → intake (rules first, LLM fallback) → eligibility (synthetic) → retrieve policy (hybrid BM25 + vectors, filtered by CPT) → evidence agent (LLM quotes) → word-for-word citation check → YAML criteria tree decides → router (no deny) → template letter → ready. Each step is checkpointed in Blob, so retries never repeat model calls.
@@ -150,13 +199,14 @@ Parse (Document Intelligence) → redact PHI (tokens; vault in Table) → intake
 backend/app/bff/        BFF: FastAPI API + serves the React build
 backend/app/worker/     Worker: Service Bus consumer + /health
 backend/app/pipeline/   redaction, intake rules, knowledge (policies, prompts, trees), criteria, run
-backend/app/platform/   adapters: Storage (Blob/Table or local), queue (Service Bus or local), AI (Azure OpenAI, OpenAI API or mock; Document Intelligence or local PDF/OCR), tracing
+backend/app/platform/   adapters: Storage (Blob/Table or local), queue (Service Bus or local), AI (Azure OpenAI, OpenAI, Groq or mock; Document Intelligence or local PDF/OCR), tracing (LangSmith, Langfuse)
+backend/app/login.py    username/password login and the user admin CLI (AUTH_MODE=jwt)
 backend/Dockerfile      Cloud Run image (Python 3.12 + Tesseract)
 backend/guidelines/     YAML decision trees (versioned)
 backend/policies/       synthetic coverage policies
 backend/prompts/        versioned prompts
 frontend/               React + TypeScript + Vite
-infra/                  Azure: main.bicep, app-roles.json, deploy.sh · GCP: gcp/deploy.sh
+infra/                  Azure: main.bicep, app-roles.json, deploy.sh · Cloud Run: gcp/deploy.sh · VM: gcp-vm/ (deploy.sh, setup.sh, fetch_secrets.py)
 .github/workflows/      ci.yml
 docs/                   POC design
 ```

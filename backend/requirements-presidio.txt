@@ -1,0 +1,5 @@
+# Optional: Presidio name detection (REDACTION_NER=presidio). ~180 MB RAM.
+# Installed by the e2-micro setup script; not needed for App Service or Cloud Run.
+presidio-analyzer==2.2.366
+spacy==3.8.18
+en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl

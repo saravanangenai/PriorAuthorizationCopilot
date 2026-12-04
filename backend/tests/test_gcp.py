@@ -116,3 +116,21 @@ async def test_unfinished_cases_are_requeued_on_startup():
     with TestClient(create_app(s)) as c:
         body = wait_ready(c, case.id)
     assert body["case"]["status"] == "ready"
+
+
+async def test_multipage_tiff_fax_is_ocrd():
+    import shutil
+
+    if not shutil.which("tesseract"):
+        pytest.skip("Tesseract not installed")
+    import io
+
+    import pypdfium2 as pdfium
+
+    pdf = pdfium.PdfDocument(pathlib.Path("samples/06_arf_mri_scanned.pdf").read_bytes())
+    frames = [pdf[i].render(scale=150 / 72, grayscale=True).to_pil() for i in range(len(pdf))]
+    buf = io.BytesIO()
+    frames[0].save(buf, format="TIFF", save_all=True, append_images=frames[1:])
+    doc = await LocalReader().read(buf.getvalue(), "image/tiff", "fax.tif")
+    assert doc.pages == 2 and doc.model == "local-tesseract"
+    assert "AUTHORIZATION REQUEST FORM" in doc.markdown and doc.ocr_confidence > 0.8
