@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type AuditEvent, type CaseDetail, type CaseSummary, type Me } from "./api";
+import { api, getDemoRoles, setDemoRoles, type AuditEvent, type CaseDetail, type CaseSummary, type Me } from "./api";
 
 const ROUTE_LABEL: Record<string, [string, string]> = {
   nurse_review_criteria_met: ["Criteria met", "ok"],
@@ -51,7 +51,30 @@ export default function App() {
           {is("PA.Admin") && <a className={hash === "#/admin" ? "active" : ""} href="#/admin">Operations</a>}
         </nav>
         <div className="user">
-          {me.name} <span className="muted">({me.roles.map((r) => r.replace("PA.", "")).join(", ") || "no role"})</span> · <a href="/.auth/logout">Sign out</a>
+          {me.mode === "demo" ? (
+            <label>
+              <span className="pill warn">Demo · no sign-in</span>{" "}
+              <select
+                aria-label="Demo role"
+                style={{ width: "auto", display: "inline-block" }}
+                value={getDemoRoles() ?? ""}
+                onChange={(e) => {
+                  setDemoRoles(e.target.value || null);
+                  window.location.reload();
+                }}
+              >
+                <option value="">All roles</option>
+                <option value="PA.Intake">Intake staff</option>
+                <option value="PA.Nurse">Nurse reviewer</option>
+                <option value="PA.Admin">Admin</option>
+              </select>
+            </label>
+          ) : (
+            <>
+              {me.name} <span className="muted">({me.roles.map((r) => r.replace("PA.", "")).join(", ") || "no role"})</span>
+              {me.mode === "easyauth" && <> · <a href="/.auth/logout">Sign out</a></>}
+            </>
+          )}
         </div>
       </header>
       <div className="banner">AI organizes evidence against policy; a licensed clinician makes every decision. There is no deny option.</div>

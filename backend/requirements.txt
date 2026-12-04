@@ -1,4 +1,5 @@
-# Runtime (App Service, Python 3.12). Azure SDKs use managed identity; no keys.
+# Runtime for App Service (Azure) and Cloud Run (GCP), Python 3.12.
+# Azure SDKs are imported only when Azure settings are present, so on Cloud Run they cost disk, not memory.
 fastapi==0.115.6
 uvicorn==0.34.0
 uvicorn-worker==0.3.0
@@ -9,6 +10,10 @@ python-multipart==0.0.20
 httpx==0.28.1
 pyyaml==6.0.2
 pypdf==5.1.0
+# Local document reader: PDF text + tables, OCR for scans (Tesseract binary comes from the Docker image)
+pdfplumber==0.11.11
+pypdfium2==5.15.2
+pytesseract==0.3.13
 openai==3.61.0
 azure-identity==1.19.0
 azure-storage-blob==12.24.0

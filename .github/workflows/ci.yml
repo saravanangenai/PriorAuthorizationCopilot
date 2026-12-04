@@ -51,3 +51,12 @@ jobs:
         run: az bicep build --file infra/main.bicep --stdout > /dev/null
       - name: Check deploy script syntax
         run: bash -n infra/deploy.sh
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the Cloud Run image
+        run: docker build -t pa-ai-poc:ci backend
+      - name: Check the deploy script syntax
+        run: bash -n infra/gcp/deploy.sh

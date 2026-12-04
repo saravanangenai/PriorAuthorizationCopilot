@@ -38,6 +38,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         rt = await build_runtime(settings, load_ai=local_worker)
         if local_worker:
             rt.start_worker()
+            # In-process queue lives in memory: after a restart (Cloud Run scale-down,
+            # redeploy), re-queue cases that never finished. Steps are checkpointed,
+            # so a re-run resumes instead of repeating work.
+            await rt.recover_unfinished()
         app.state.rt = rt
         yield
         await rt.close()
@@ -66,7 +70,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/me")
     async def me(user: User = Depends(current_user)) -> dict:
-        return {"name": user.name, "roles": sorted(user.roles)}
+        return {"name": user.name, "roles": sorted(user.roles), "mode": settings.auth_mode}
 
     # ---------------------------------------------------------------- intake ----
     @app.post("/api/cases", status_code=status.HTTP_202_ACCEPTED)

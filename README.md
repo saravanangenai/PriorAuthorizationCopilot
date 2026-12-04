@@ -1,10 +1,12 @@
-# PA AI POC: prior-authorization review on Azure (minimal services)
+# PA AI POC: prior-authorization review on Azure or Google Cloud Run (minimal services)
 
 A proof of concept of the *Prior Authorization AI – Production MVP Design*, cut down to the fewest Azure services that still show the full flow: upload, AI-assisted evidence review against policy, nurse decision, and audit.
 
+> Two ways to run it from the same code: **Azure** (App Service + Service Bus + Azure OpenAI + Document Intelligence, Entra ID sign-in), or **Google Cloud Run** (one 1 GiB service, OpenAI API, local PDF/OCR reader, demo mode). See [Deploy to Google Cloud Run](#deploy-to-google-cloud-run-1-gib).
+
 > **Synthetic data only.** Policies, members and requests are fictional. The AI organizes evidence; a licensed clinician makes every decision. There is no deny route.
 
-## What gets deployed
+## What gets deployed (Azure)
 
 | Azure resource | Purpose |
 |---|---|
@@ -19,7 +21,7 @@ A proof of concept of the *Prior Authorization AI – Production MVP Design*, cu
 
 Managed identity everywhere; key-based auth is disabled on Storage, Service Bus and both AI resources.
 
-## Deploy (about 15 minutes)
+## Deploy to Azure (about 15 minutes)
 
 `deploy.sh` is a bash script. On Windows, run it from **Git Bash** or **WSL**, or upload the folder to **Azure Cloud Shell (bash)**. You need Azure CLI 2.60+, Python 3 and `az login`:
 
@@ -70,13 +72,13 @@ py -3.12 -m venv .venv
 pip install -r requirements-dev.txt
 copy .env.example .env                 # optional; defaults need nothing
 uvicorn app.bff.main:app --port 8000   # open http://localhost:8000
-pytest -q                              # 26 tests
+pytest -q                              # 34 tests
 ruff check .
 ```
 
 macOS/Linux: `python3.12 -m venv .venv && source .venv/bin/activate`, then the same commands.
 
-Locally, the BFF runs the pipeline in-process, uses the filesystem instead of Blob/Table, a mock LLM and a local text/PDF reader. To use your Azure AI resources from your machine, `az login` and set `LLM_PROVIDER=azure_openai`, `AZURE_OPENAI_ENDPOINT`, `DOCINTEL_PROVIDER=azure`, `DOCINTEL_ENDPOINT` (your account needs the *Cognitive Services OpenAI User* and *Cognitive Services User* roles).
+Locally, the BFF runs the pipeline in-process, uses the filesystem instead of Blob/Table, a mock LLM and the local document reader (text, PDF text with tables as markdown, and Tesseract OCR for scanned pages if Tesseract is installed; on Windows: `winget install UB-Mannheim.TesseractOCR`, then add it to PATH). To use real models with an OpenAI API key instead of Azure: `LLM_PROVIDER=openai` and `OPENAI_API_KEY=...` in `.env`. To use your Azure AI resources from your machine, `az login` and set `LLM_PROVIDER=azure_openai`, `AZURE_OPENAI_ENDPOINT`, `DOCINTEL_PROVIDER=azure`, `DOCINTEL_ENDPOINT` (your account needs the *Cognitive Services OpenAI User* and *Cognitive Services User* roles).
 
 ### Optional: LangSmith tracing
 
@@ -92,6 +94,42 @@ LANGSMITH_ENDPOINT=https://api.smith.langchain.com
 Each case becomes one `process_case` trace (case ID only as input), with the Azure OpenAI calls nested under it. The mock LLM makes no model calls, so use `LLM_PROVIDER=azure_openai` to see them. Only redacted text reaches the model, but LangSmith is outside the Microsoft BAA: keep tracing to synthetic data. In Azure, `LANGSMITH_API_KEY=... ./infra/deploy.sh` sets it on the worker (MVP: Key Vault reference).
 
 Frontend development: `cd frontend && npm install && npm run dev` (proxies `/api` to port 8000). `npm run build` writes into `backend/app/static`, which the BFF serves; a prebuilt copy is included.
+
+## Deploy to Google Cloud Run (1 GiB)
+
+One Cloud Run service runs everything: the BFF, the React UI and the pipeline worker (in-process queue). No Azure resources are used.
+
+| Piece | On Cloud Run |
+|---|---|
+| Compute | 1 service, **1 GiB**, 1 vCPU, `--no-cpu-throttling` (the worker keeps running after the upload request returns), min 0 / max 1 instance |
+| AI | **OpenAI API**: `gpt-5.4-mini` (reasoning effort low) and `text-embedding-3-small`; key in **Secret Manager** |
+| Documents | Local reader: pdfplumber (text + tables as markdown), **Tesseract OCR** for scanned pages, one page at a time |
+| Data | Files on a **Cloud Storage bucket mounted at `/data`** (cases, audit chain, PHI vault, originals), so nothing is lost on restart |
+| Restart safety | On startup, unfinished cases are re-queued; checkpointed steps resume instead of repeating |
+| Sign-in | **Demo mode**: no sign-in, role switcher in the header (All / Intake / Nurse / Admin) |
+| Access | **Private by default** (Cloud Run IAM); open it with `gcloud run services proxy`. `PUBLIC=true` makes it public |
+
+Measured memory (gunicorn, 1 worker, two 30-page scans OCR'd back to back): **86 MB idle, 236 MB peak**.
+
+### Deploy
+
+From Git Bash, WSL or Cloud Shell, with the gcloud CLI logged in (`gcloud auth login`). Cloud Build builds `backend/Dockerfile`; no local Docker needed.
+
+```bash
+cd PriorAuthorization
+OPENAI_API_KEY=sk-... PROJECT=<gcp-project-id> ./infra/gcp/deploy.sh   # prompts for the key if not set
+gcloud run services proxy pa-ai-poc --region us-west2 --port 8080      # then open http://localhost:8080
+```
+
+Options: `REGION` (default `us-west2`), `SERVICE`, `BUCKET`, `CHAT_MODEL`, `EMBED_MODEL`, `PUBLIC=true`, and `LANGSMITH_API_KEY` for tracing. Rerun the script to redeploy. To rotate the key: `printf '%s' "$NEW_KEY" | gcloud secrets versions add openai-api-key --data-file=-`, then redeploy.
+
+Tear down: `gcloud run services delete pa-ai-poc --region us-west2`, `gcloud storage rm -r gs://<project>-pa-ai-poc-data`, `gcloud secrets delete openai-api-key`.
+
+### Cloud Run limits to know
+- **Demo mode is not access control.** Keep the service private, or use synthetic data only and set a spending limit on your OpenAI project before `PUBLIC=true`.
+- **OpenAI API is outside Microsoft's and Google's BAAs.** Synthetic data only, unless your organization has a BAA with OpenAI (with zero data retention).
+- **One instance** (`max-instances 1`): the in-memory queue and file store need a single process. To scale out: Pub/Sub for the queue and Firestore or Cloud SQL for cases.
+- **Scanned forms:** OCR reads text but not checkboxes or table columns reliably. Scanned ARFs usually go to the model fallback or intake staff for codes and urgency. Digital PDFs parse fully.
 
 ## Pipeline (worker)
 
@@ -112,12 +150,13 @@ Parse (Document Intelligence) → redact PHI (tokens; vault in Table) → intake
 backend/app/bff/        BFF: FastAPI API + serves the React build
 backend/app/worker/     Worker: Service Bus consumer + /health
 backend/app/pipeline/   redaction, intake rules, knowledge (policies, prompts, trees), criteria, run
-backend/app/platform/   adapters: Storage (Blob/Table or local), queue (Service Bus or local), AI (Azure or mock), tracing
+backend/app/platform/   adapters: Storage (Blob/Table or local), queue (Service Bus or local), AI (Azure OpenAI, OpenAI API or mock; Document Intelligence or local PDF/OCR), tracing
+backend/Dockerfile      Cloud Run image (Python 3.12 + Tesseract)
 backend/guidelines/     YAML decision trees (versioned)
 backend/policies/       synthetic coverage policies
 backend/prompts/        versioned prompts
 frontend/               React + TypeScript + Vite
-infra/                  main.bicep, app-roles.json, deploy.sh
+infra/                  Azure: main.bicep, app-roles.json, deploy.sh · GCP: gcp/deploy.sh
 .github/workflows/      ci.yml
 docs/                   POC design
 ```

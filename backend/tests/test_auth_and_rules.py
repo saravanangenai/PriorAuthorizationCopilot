@@ -12,7 +12,7 @@ def test_easy_auth_roles(tmp_path):
     with TestClient(create_app(s)) as c:
         assert c.get("/api/me").status_code == 401
         h = {"x-ms-client-principal": principal("intake@contoso.com", ["PA.Intake"])}
-        assert c.get("/api/me", headers=h).json() == {"name": "intake@contoso.com", "roles": ["PA.Intake"]}
+        assert c.get("/api/me", headers=h).json() == {"name": "intake@contoso.com", "roles": ["PA.Intake"], "mode": "easyauth"}
         assert c.get("/api/metrics", headers=h).status_code == 403
         assert c.post("/api/cases/x/review", headers=h, json={"action": "approve", "reason": "looks fine"}).status_code == 403
 

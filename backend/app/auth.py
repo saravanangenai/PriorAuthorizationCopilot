@@ -54,6 +54,13 @@ def parse_client_principal(header: str) -> tuple[str, str, frozenset[str]]:
 def current_user(request: Request, settings: Settings = Depends(get_settings)) -> User:
     if settings.auth_mode == "dev":
         return User(id=settings.dev_user, name=settings.dev_user, roles=_split(settings.dev_roles))
+    if settings.auth_mode == "demo":
+        # No sign-in. The UI's role switcher sends X-Demo-Roles; only known roles count.
+        # This is NOT access control: use demo mode only for synthetic data.
+        known = frozenset(r.value for r in Role)
+        wanted = request.headers.get("x-demo-roles")
+        roles = known if wanted is None else _split(wanted) & known
+        return User(id="demo.user", name="Demo user", roles=roles)
     header = request.headers.get("x-ms-client-principal")
     if not header:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not signed in")

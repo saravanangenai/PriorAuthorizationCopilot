@@ -60,6 +60,16 @@ class Runtime:
         if self.consumer and self.worker_task is None:
             self.worker_task = asyncio.create_task(self.consumer.run(self.handle, self.stop))
 
+    async def recover_unfinished(self) -> int:
+        from app.models import CaseMessage, Status
+
+        pending = [c for c in await self.services.store.list_cases() if c.status in (Status.RECEIVED, Status.PROCESSING)]
+        for c in pending:
+            await self.publisher.send(CaseMessage(case_id=c.id))
+        if pending:
+            logging.getLogger(__name__).info("cases.recovered", extra={"count": len(pending)})
+        return len(pending)
+
     async def close(self) -> None:
         self.stop.set()
         if self.worker_task:

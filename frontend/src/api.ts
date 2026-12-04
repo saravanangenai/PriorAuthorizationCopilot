@@ -2,7 +2,7 @@
 // cookie; no tokens in JavaScript.
 
 export type Role = "PA.Intake" | "PA.Nurse" | "PA.Admin";
-export type Me = { name: string; roles: Role[] };
+export type Me = { name: string; roles: Role[]; mode?: "easyauth" | "dev" | "demo" };
 
 export type CaseSummary = {
   id: string;
@@ -53,12 +53,32 @@ export type CaseResult = {
 export type CaseDetail = { case: CaseSummary; result: CaseResult | null; phi_revealed: boolean; audit: { valid: boolean; events?: number } };
 export type AuditEvent = { seq: number; ts: string; actor: string; action: string; details: Record<string, unknown>; hash: string };
 
+// Demo mode only (no sign-in): the role switcher's choice, sent as X-Demo-Roles.
+// The server ignores this header in every other auth mode.
+const DEMO_KEY = "pa-demo-roles";
+export function getDemoRoles(): string | null {
+  try {
+    return window.localStorage.getItem(DEMO_KEY);
+  } catch {
+    return null;
+  }
+}
+export function setDemoRoles(roles: string | null): void {
+  try {
+    if (roles === null) window.localStorage.removeItem(DEMO_KEY);
+    else window.localStorage.setItem(DEMO_KEY, roles);
+  } catch {
+    /* storage unavailable: the choice lasts until reload */
+  }
+}
+
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const demo = getDemoRoles();
   const res = await fetch(path, {
     ...init,
     credentials: "same-origin",
     // Makes App Service auth answer 401 (not a login redirect) when the session expires.
-    headers: { "X-Requested-With": "XMLHttpRequest", ...(init.headers || {}) },
+    headers: { "X-Requested-With": "XMLHttpRequest", ...(demo !== null ? { "X-Demo-Roles": demo } : {}), ...(init.headers || {}) },
   });
   if (res.status === 401) {
     window.location.href = `/.auth/login/aad?post_login_redirect_uri=${encodeURIComponent(window.location.pathname + window.location.hash)}`;
