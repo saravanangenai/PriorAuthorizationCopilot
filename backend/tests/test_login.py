@@ -1,6 +1,7 @@
 """AUTH_MODE=jwt: login, cookie session, roles, CSRF header, rate limit, user CLI."""
 
 import pathlib
+import sys
 import tempfile
 
 import pytest
@@ -100,4 +101,5 @@ def test_users_file_hashes_passwords():
     UserStore(path).upsert("a", "a very long password", ["PA.Admin"], None)
     text = path.read_text()
     assert "a very long password" not in text and "$argon2id$" in text
-    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    if sys.platform != "win32":  # Windows doesn't support POSIX permission bits
+        assert oct(path.stat().st_mode & 0o777) == "0o600"
